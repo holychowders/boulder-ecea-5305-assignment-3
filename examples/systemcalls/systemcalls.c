@@ -1,4 +1,11 @@
 #include "systemcalls.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <wait.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
 
 /**
  * @param cmd the command to execute with system()
@@ -16,8 +23,14 @@ bool do_system(const char *cmd)
  *   and return a boolean true if the system() call completed with success
  *   or false() if it returned a failure
 */
+    int result = system(cmd);
 
-    return true;
+    if (!cmd) return true ? result : false; // if cmd is empty, return whether shell is available or not
+
+    if      (result ==  0)   return true;
+    else if (result == -1)   perror("Error [system()]");
+    else if (result ==  127) fprintf(stderr, "Error [system()]: Shell could not be executed in the child process");
+    return false;
 }
 
 /**
@@ -36,18 +49,13 @@ bool do_system(const char *cmd)
 
 bool do_exec(int count, ...)
 {
+    // Structure arguments for exec
     va_list args;
     va_start(args, count);
     char * command[count+1];
-    int i;
-    for(i=0; i<count; i++)
-    {
-        command[i] = va_arg(args, char *);
-    }
+    for(int i=0; i<count; i++) command[i] = va_arg(args, char *);
     command[count] = NULL;
-    // this line is to avoid a compile warning before your implementation is complete
-    // and may be removed
-    command[count] = command[count];
+    va_end(args);
 
 /*
  * TODO:
@@ -59,9 +67,43 @@ bool do_exec(int count, ...)
  *
 */
 
-    va_end(args);
+    if (!strchr(command[0], '/')) {
+        fprintf(stderr, "ERROR: The provided path is not an absolute path: '%s'\n", command[0]);
+        return false;
+    }
 
-    return true;
+    pid_t pid = fork();
+    if (pid == -1) /* error */ {
+        perror("ERROR [fork]");
+        return false;
+    }
+    if (pid == 0) /* child */ {
+        execv(command[0], command);
+        perror("ERROR [execv]");
+        _exit(EXIT_FAILURE);
+        //return false;
+    }
+    else /* parent */ {
+        while (true) {
+            int wstatus;
+            pid_t child_pid = wait(&wstatus);
+            if (child_pid == -1) /* error */ {
+                if (errno == EINTR) /* wait was interrupted */ { continue; }
+                perror("ERROR [wait]");
+                exit(EXIT_FAILURE);
+                return false;
+            }
+            if (WIFEXITED(wstatus)) {
+                int status = WEXITSTATUS(wstatus);
+                printf("Child exited with code: %d", status);
+                return true ? !status : false;
+            }
+            if (WIFSIGNALED(wstatus)) {
+                printf("Child terminated by signal: %d", WTERMSIG(wstatus));
+                return false;
+            }
+        }
+    }
 }
 
 /**
@@ -74,16 +116,12 @@ bool do_exec_redirect(const char *outputfile, int count, ...)
     va_list args;
     va_start(args, count);
     char * command[count+1];
-    int i;
-    for(i=0; i<count; i++)
-    {
-        command[i] = va_arg(args, char *);
-    }
+    for(int i=0; i<count; i++) command[i] = va_arg(args, char *);
     command[count] = NULL;
     // this line is to avoid a compile warning before your implementation is complete
     // and may be removed
     command[count] = command[count];
-
+    va_end(args);
 
 /*
  * TODO
@@ -93,7 +131,41 @@ bool do_exec_redirect(const char *outputfile, int count, ...)
  *
 */
 
-    va_end(args);
+    if (!strchr(command[0], '/')) {
+        fprintf(stderr, "ERROR: The provided path is not an absolute path: '%s'\n", command[0]);
+        return false;
+    }
 
-    return true;
+    pid_t pid = fork();
+    if (pid == -1) /* error */ {
+        perror("ERROR [fork]");
+        return false;
+    }
+    if (pid == 0) /* child */ {
+        int outfd = open(outputfile, O_CREAT|O_WRONLY); // TODO: Handle error
+        dup2(outfd, STDOUT_FILENO); // TODO: Handle error
+        execv(command[0], command);
+        perror("ERROR [execv]");
+        _exit(EXIT_FAILURE);
+    }
+    else /* parent */ {
+        while (true) {
+            int wstatus;
+            pid_t child_pid = wait(&wstatus);
+            if (child_pid == -1) /* error */ {
+                if (errno == EINTR) /* wait was interrupted */ { continue; }
+                perror("ERROR [wait]");
+                return false;
+            }
+            if (WIFEXITED(wstatus)) {
+                int status = WEXITSTATUS(wstatus);
+                printf("Child exited with code: %d", status);
+                return true ? !status : false;
+            }
+            if (WIFSIGNALED(wstatus)) {
+                printf("Child terminated by signal: %d", WTERMSIG(wstatus));
+                return false;
+            }
+        }
+    }
 }
